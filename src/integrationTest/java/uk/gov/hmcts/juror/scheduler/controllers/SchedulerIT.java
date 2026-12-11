@@ -1,6 +1,10 @@
 package uk.gov.hmcts.juror.scheduler.controllers;
 
 import com.jayway.jsonpath.JsonPath;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.EntityManagerFactory;
+import org.hibernate.envers.AuditReader;
+import org.hibernate.envers.AuditReaderFactory;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -14,6 +18,11 @@ import org.springframework.test.context.junit.jupiter.SpringExtension;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import uk.gov.hmcts.juror.scheduler.api.model.job.details.api.APIJobPatch;
+import uk.gov.hmcts.juror.scheduler.datastore.entity.TaskEntity;
+import uk.gov.hmcts.juror.scheduler.datastore.entity.api.APIJobDetailsEntity;
+import uk.gov.hmcts.juror.scheduler.datastore.model.Status;
+import uk.gov.hmcts.juror.scheduler.datastore.repository.JobRepository;
+import uk.gov.hmcts.juror.scheduler.datastore.repository.TaskRepository;
 
 import java.util.concurrent.TimeUnit;
 
@@ -40,13 +49,31 @@ public class SchedulerIT extends AbstractIT {
     private String uniqueJobKey;
 
     private static final String URL_TASKS = "/tasks";
+    private static final String PERFORMANCE_STATS_MESSAGE = "PASSED: auto_processed\n"
+        + "PASSED: deferrals\n"
+        + "PASSED: response_times_and_not_responded\n"
+        + "PASSED: welsh_online_responses\n"
+        + "PASSED: unprocessed_responses\n"
+        + "PASSED: dbd_responses\n"
+        + "PASSED: sitting_days_stats\n"
+        + "PASSED: excusals\n"
+        + "PASSED: service_stats\n"
+        + "PASSED: thirdparty_online";
+
+    private final EntityManagerFactory entityManagerFactory;
+    private final JobRepository jobRepository;
+    private final TaskRepository taskRepository;
 
     @LocalServerPort
     protected int port;
 
     @Autowired
-    protected SchedulerIT(MockMvc mockMvc) {
+    protected SchedulerIT(MockMvc mockMvc, EntityManagerFactory entityManagerFactory,
+                          JobRepository jobRepository, TaskRepository taskRepository) {
         super(mockMvc);
+        this.entityManagerFactory = entityManagerFactory;
+        this.jobRepository = jobRepository;
+        this.taskRepository = taskRepository;
     }
 
     @BeforeEach
@@ -199,5 +226,45 @@ public class SchedulerIT extends AbstractIT {
 
         mockMvcPerform("/jobs/search?job_key=" + uniqueJobKey, jwtAdmin, GET, "")
             .andExpect(status().isOk());
+    }
+
+    @DisplayName("Persist long task messages in the live and audit tables")
+    @Test
+    void persistLongTaskMessages() throws Exception {
+        String payload = updateJson(getTestDataAsStringFromFile(API_DUMMY_CRON_JOB_JSON),
+            "key",
+            uniqueJobKey);
+        payload = updateJson(payload, "cron_expression", null);
+
+        mockMvcPerform(URL_JOBS_API, jwtAdmin, POST, payload).andExpect(status().isOk());
+
+        APIJobDetailsEntity job = jobRepository.findById(uniqueJobKey).orElseThrow();
+        String postActionsMessage = "P".repeat(2500);
+        TaskEntity task = taskRepository.saveAndFlush(TaskEntity.builder()
+            .job(job)
+            .status(Status.SUCCESS)
+            .message(PERFORMANCE_STATS_MESSAGE)
+            .postActionsMessage(postActionsMessage)
+            .build());
+
+        TaskEntity auditedTask = getLatestAuditRevision(task.getTaskId());
+        Assertions.assertEquals(PERFORMANCE_STATS_MESSAGE, auditedTask.getMessage());
+        Assertions.assertEquals(postActionsMessage, auditedTask.getPostActionsMessage());
+
+        mockMvcPerform("/job/" + uniqueJobKey + "/task/" + task.getTaskId(), jwtAdmin, GET, "")
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.message").value(PERFORMANCE_STATS_MESSAGE))
+            .andExpect(jsonPath("$.post_actions_message").value(postActionsMessage));
+    }
+
+    private TaskEntity getLatestAuditRevision(long taskId) {
+        EntityManager entityManager = entityManagerFactory.createEntityManager();
+        try {
+            AuditReader auditReader = AuditReaderFactory.get(entityManager);
+            Number revision = auditReader.getRevisions(TaskEntity.class, taskId).getLast();
+            return auditReader.find(TaskEntity.class, taskId, revision);
+        } finally {
+            entityManager.close();
+        }
     }
 }
