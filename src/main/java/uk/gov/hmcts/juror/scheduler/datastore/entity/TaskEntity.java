@@ -1,5 +1,6 @@
 package uk.gov.hmcts.juror.scheduler.datastore.entity;
 
+import jakarta.persistence.Column;
 import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -52,9 +53,11 @@ public class TaskEntity {
     protected APIJobDetailsEntity job;
 
     @Length(min = 1, max = APIConstants.DEFAULT_MAX_LENGTH_LONG)
+    @Column(length = APIConstants.DEFAULT_MAX_LENGTH_LONG)
     private String message;
 
     @Length(min = 1, max = APIConstants.DEFAULT_MAX_LENGTH_LONG)
+    @Column(length = APIConstants.DEFAULT_MAX_LENGTH_LONG)
     private String postActionsMessage;
 
     @ElementCollection(fetch = FetchType.EAGER)
